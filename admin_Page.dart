@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'storge/data.dart';
 import 'esp32_test_page.dart';
+import 'grid_page.dart';
 
 class AdminPage extends StatefulWidget {
   const AdminPage({super.key});
@@ -11,11 +12,12 @@ class AdminPage extends StatefulWidget {
   State<AdminPage> createState() => _AdminPageState();
 }
 
-class _AdminPageState extends State<AdminPage> {
+class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
   final roomController = TextEditingController();
   final Map<int, TextEditingController> deviceControllers = {};
   final Map<int, int> selectedPins = {};
   final clientNameController = TextEditingController();
+  final Map<int, AnimationController> _roomButtonControllers = {};
 
   File? clientImage;
   List<Map<String, dynamic>> rooms = [];
@@ -30,7 +32,11 @@ class _AdminPageState extends State<AdminPage> {
     for (var controller in deviceControllers.values) {
       controller.dispose();
     }
+    for (var controller in _roomButtonControllers.values) {
+      controller.dispose();
+    }
     deviceControllers.clear();
+    _roomButtonControllers.clear();
     super.dispose();
   }
 
@@ -72,6 +78,101 @@ class _AdminPageState extends State<AdminPage> {
       }
     }
     return pin;
+  }
+
+  Widget _buildSpinningRoomButton(int roomIndex, String roomName) {
+    // Initialize animation controller if not exists
+    if (!_roomButtonControllers.containsKey(roomIndex)) {
+      _roomButtonControllers[roomIndex] = AnimationController(
+        duration: const Duration(seconds: 2),
+        vsync: this,
+      );
+    }
+    
+    final controller = _roomButtonControllers[roomIndex]!;
+    
+    // Get device count
+    final devices = rooms[roomIndex]['devices'] as List? ?? [];
+    final deviceCount = devices.length;
+    
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, child) {
+        return GestureDetector(
+          onTap: () async {
+            // Start spinning animation
+            controller.repeat();
+            
+            // Navigate to room after a short delay
+            await Future.delayed(const Duration(milliseconds: 500));
+            
+            if (mounted) {
+              controller.stop();
+              controller.reset();
+              
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => GridPage(
+                    roomIndex: roomIndex,
+                    roomName: roomName,
+                  ),
+                ),
+              );
+            }
+          },
+          child: Transform.rotate(
+            angle: controller.value * 2 * 3.14159,
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Colors.blue.shade400,
+                    Colors.blue.shade600,
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.blue.withOpacity(0.3),
+                    blurRadius: 8,
+                    spreadRadius: 2,
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.meeting_room,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'دخول الغرفة',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$deviceCount جهاز',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 10,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -149,7 +250,12 @@ class _AdminPageState extends State<AdminPage> {
 
             return Card(
               child: ExpansionTile(
-                title: Text(room['name']?.toString() ?? 'Unknown Room'),
+                title: Row(
+                  children: [
+                    Expanded(child: Text(room['name']?.toString() ?? 'Unknown Room')),
+                    _buildSpinningRoomButton(roomIndex, room['name']?.toString() ?? 'Unknown Room'),
+                  ],
+                ),
                 children: [
                   Padding(
                     padding: const EdgeInsets.all(16),
@@ -205,7 +311,10 @@ class _AdminPageState extends State<AdminPage> {
                           ),
                         ),
                         const SizedBox(height: 10),
-                        ...(room['devices'] as List?)?.map<Widget>((d) {
+                        ...(room['devices'] as List?)?.asMap().entries.map<Widget>((entry) {
+                          final deviceIndex = entry.key;
+                          final d = entry.value;
+                          
                           if (d == null || d is! Map || d.isEmpty) {
                             return const SizedBox.shrink();
                           }
@@ -256,6 +365,19 @@ class _AdminPageState extends State<AdminPage> {
                                       ),
                                     ),
                                   ),
+                                const SizedBox(width: 8),
+                                // Edit Button
+                                IconButton(
+                                  onPressed: () => editDevice(roomIndex, deviceIndex),
+                                  icon: const Icon(Icons.edit, color: Colors.blue, size: 20),
+                                  tooltip: 'Edit Device',
+                                ),
+                                // Delete Button
+                                IconButton(
+                                  onPressed: () => deleteDevice(roomIndex, deviceIndex),
+                                  icon: const Icon(Icons.delete, color: Colors.red, size: 20),
+                                  tooltip: 'Delete Device',
+                                ),
                               ],
                             ),
                           );
@@ -421,6 +543,167 @@ class _AdminPageState extends State<AdminPage> {
     } catch (e) {
       print('Error deleting room: $e');
       _showMessage('Error deleting room: $e', Colors.red);
+    }
+  }
+
+  Future<void> editDevice(int roomIndex, int deviceIndex) async {
+    try {
+      // Validate indices
+      if (roomIndex < 0 || roomIndex >= rooms.length) {
+        _showMessage('Invalid room index', Colors.red);
+        return;
+      }
+      
+      final room = rooms[roomIndex];
+      final devices = room['devices'] as List?;
+      if (devices == null || deviceIndex < 0 || deviceIndex >= devices.length) {
+        _showMessage('Invalid device index', Colors.red);
+        return;
+      }
+      
+      final device = devices[deviceIndex];
+      final currentName = device['name']?.toString() ?? '';
+      final currentPin = device['pin'];
+      
+      // Create controllers for dialog
+      final nameController = TextEditingController(text: currentName);
+      int? selectedPin = currentPin != null ? int.tryParse(currentPin.toString()) : 2;
+      
+      // Show edit dialog
+      final result = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (BuildContext context) {
+          return StatefulBuilder(
+            builder: (context, setState) {
+              return AlertDialog(
+                title: Text('Edit Device'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'Device Name',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      value: selectedPin,
+                      decoration: const InputDecoration(
+                        labelText: 'Select Pin',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: availablePins.map((int pin) {
+                        return DropdownMenuItem<int>(
+                          value: pin,
+                          child: Text('D$pin'),
+                        );
+                      }).toList(),
+                      onChanged: (int? newValue) {
+                        if (newValue != null) {
+                          setState(() => selectedPin = newValue);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(null),
+                    child: const Text('Cancel'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop({
+                      'name': nameController.text.trim(),
+                      'pin': selectedPin,
+                    }),
+                    child: const Text('Save'),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      );
+      
+      if (result != null) {
+        final newName = result['name'] as String;
+        final newPin = result['pin'] as int?;
+        
+        if (newName.isNotEmpty) {
+          // Update device in local storage
+          await LocalData.updateDevice(
+            roomIndex: roomIndex,
+            deviceIndex: deviceIndex,
+            deviceName: newName,
+            pin: newPin ?? 2,
+          );
+          
+          // Reload data
+          await loadData();
+          
+          _showMessage('Device updated successfully', Colors.green);
+        }
+      }
+    } catch (e) {
+      print('Error editing device: $e');
+      _showMessage('Error editing device: $e', Colors.red);
+    }
+  }
+
+  Future<void> deleteDevice(int roomIndex, int deviceIndex) async {
+    try {
+      // Validate indices
+      if (roomIndex < 0 || roomIndex >= rooms.length) {
+        _showMessage('Invalid room index', Colors.red);
+        return;
+      }
+      
+      final room = rooms[roomIndex];
+      final devices = room['devices'] as List?;
+      if (devices == null || deviceIndex < 0 || deviceIndex >= devices.length) {
+        _showMessage('Invalid device index', Colors.red);
+        return;
+      }
+      
+      final device = devices[deviceIndex];
+      final deviceName = device['name']?.toString() ?? 'Unknown Device';
+      
+      // Show confirmation dialog
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (BuildContext context) {
+          return AlertDialog(
+            title: const Text('Delete Device'),
+            content: Text('Are you sure you want to delete "$deviceName"?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                style: TextButton.styleFrom(foregroundColor: Colors.red),
+                child: const Text('Delete'),
+              ),
+            ],
+          );
+        },
+      );
+      
+      if (confirmed == true) {
+        // Delete device from local storage
+        await LocalData.deleteDevice(roomIndex, deviceIndex);
+        
+        // Reload data
+        await loadData();
+        
+        _showMessage('Device "$deviceName" deleted successfully', Colors.green);
+      }
+    } catch (e) {
+      print('Error deleting device: $e');
+      _showMessage('Error deleting device: $e', Colors.red);
     }
   }
 

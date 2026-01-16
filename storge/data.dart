@@ -60,6 +60,33 @@ class LocalData {
     }
   }
 
+  static Future<void> updateDevice({
+    required int roomIndex,
+    required int deviceIndex,
+    required String deviceName,
+    required int pin,
+  }) async {
+    final rooms = await getRooms();
+    if (roomIndex < rooms.length) {
+      final devices = rooms[roomIndex]['devices'] as List;
+      if (deviceIndex < devices.length) {
+        devices[deviceIndex] = {'name': deviceName, 'pin': pin};
+        await saveRooms(rooms);
+      }
+    }
+  }
+
+  static Future<void> deleteDevice(int roomIndex, int deviceIndex) async {
+    final rooms = await getRooms();
+    if (roomIndex < rooms.length) {
+      final devices = rooms[roomIndex]['devices'] as List;
+      if (deviceIndex < devices.length) {
+        devices.removeAt(deviceIndex);
+        await saveRooms(rooms);
+      }
+    }
+  }
+
   static Future<void> deleteRoom(int roomIndex) async {
     final rooms = await getRooms();
     if (roomIndex < rooms.length) {

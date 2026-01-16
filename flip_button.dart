@@ -14,16 +14,21 @@ class SmartFlipButton extends StatefulWidget {
 }
 
 class _SmartFlipButtonState extends State<SmartFlipButton>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late AnimationController _controller;
   late Animation<double> _animation;
   bool isOn = false;
   bool isLongPressing = false;
   Timer? _longPressTimer;
+  bool isLoading = true;
+  Timer? _debounceTimer;
+  bool _hasReadInitialState = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 500),
@@ -32,6 +37,50 @@ class _SmartFlipButtonState extends State<SmartFlipButton>
       begin: 0,
       end: pi,
     ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeInOut));
+    
+    // Wait for widget to be fully built before reading state
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_hasReadInitialState) {
+        _hasReadInitialState = true;
+        Future.delayed(const Duration(milliseconds: 200), () {
+          if (mounted) {
+            readDeviceState();
+          }
+        });
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Re-check visibility when dependencies change
+    _readStateIfVisible();
+  }
+
+  void _readStateIfVisible() {
+    if (!mounted || _hasReadInitialState) return;
+    
+    // Simple check - read state after a short delay to allow for scroll completion
+    Future.delayed(const Duration(milliseconds: 300), () {
+      if (mounted && !_hasReadInitialState) {
+        _hasReadInitialState = true;
+        readDeviceState();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed && mounted) {
+      // Re-read state when app comes to foreground
+      Future.delayed(const Duration(milliseconds: 500), () {
+        if (mounted) {
+          readDeviceState();
+        }
+      });
+    }
   }
 
   void toggle() async {
@@ -184,6 +233,64 @@ class _SmartFlipButtonState extends State<SmartFlipButton>
     );
   }
 
+  // 📡 Read device state from ESP32 with debouncing
+  Future<void> readDeviceState() async {
+    if (widget.pin == null || !mounted) return;
+    
+    // Cancel any pending requests
+    _debounceTimer?.cancel();
+    
+    // Debounce to avoid rapid requests
+    _debounceTimer = Timer(const Duration(milliseconds: 500), () async {
+      if (!mounted) return;
+      
+      try {
+        final String esp32Url = 'http://192.168.4.1';
+        final String route = '/STATUS${widget.pin}';
+        final String fullUrl = '$esp32Url$route';
+
+        print('🔍 Reading state from ESP32:');
+        print('   URL: $fullUrl');
+        print('   PIN: ${widget.pin}');
+
+        final response = await http
+            .get(Uri.parse(fullUrl))
+            .timeout(const Duration(seconds: 2));
+
+        print('📡 Response Status: ${response.statusCode}');
+        print('📡 Response Body: ${response.body}');
+
+        if (response.statusCode == 200 && mounted) {
+          // Parse response - expect "ON" or "OFF"
+          final state = response.body.trim().toUpperCase();
+          final newState = state == 'ON';
+          
+          print('✅ Device state: Pin ${widget.pin} -> $state');
+          
+          setState(() {
+            isOn = newState;
+            isLoading = false;
+            // Set animation to match current state
+            if (isOn) {
+              _controller.forward();
+            } else {
+              _controller.reverse();
+            }
+          });
+        } else if (mounted) {
+          setState(() => isLoading = false);
+        }
+      } catch (e) {
+        print('🔴 Error reading device state: $e');
+        print('🔴 Make sure you are connected to WiFi: BERNS');
+        print('🔴 ESP32 IP: 192.168.4.1');
+        if (mounted) {
+          setState(() => isLoading = false);
+        }
+      }
+    });
+  }
+
   // 📡 ESP32 Communication Function
   Future<void> sendCommand(int pin, bool state) async {
     try {
@@ -224,15 +331,50 @@ class _SmartFlipButtonState extends State<SmartFlipButton>
 
   @override
   void dispose() {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
     _longPressTimer?.cancel();
     _longPressTimer = null;
     _controller.stop();
     _controller.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    // Show loading state while reading initial state
+    if (isLoading) {
+      return Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(colors: [Colors.grey.shade400, Colors.grey.shade600]),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(25),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Loading...',
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return GestureDetector(
       onTap: toggle,
       onLongPressStart: (_) => _startLongPress(),
@@ -284,14 +426,6 @@ class _SmartFlipButtonState extends State<SmartFlipButton>
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Icon(icon, color: Colors.white, size: 36),
-            Text(
-              widget.deviceName,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
             Text(status, style: const TextStyle(color: Colors.white)),
           ],
         ),
